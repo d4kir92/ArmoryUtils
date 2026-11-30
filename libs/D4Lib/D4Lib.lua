@@ -42,24 +42,46 @@ function D4:IsTitanReforged()
     return isTitanReforged
 end
 
+local secretApi = {
+    isSecret = type(_G["issecretvalue"]) == "function" and _G["issecretvalue"] or nil,
+    canAccess = type(_G["canaccessvalue"]) == "function" and _G["canaccessvalue"] or nil,
+}
+
 function D4:IsSecret(value)
-    local isSecret = _G["issecretvalue"]
-    if type(isSecret) ~= "function" then return false end
+    local isSecret = secretApi.isSecret
+    if isSecret == nil then return false end
     local ok, secret = pcall(isSecret, value)
     if not ok then return true end
     return secret == true
 end
 
-function D4:CanAccessValue(value)
-    if not D4:IsSecret(value) then return true end
+function D4:HasSecretApi()
+    return secretApi.isSecret ~= nil
+end
 
-    local canAccess = _G["canaccessvalue"]
-    if type(canAccess) ~= "function" then return false end
+function D4:AnySecret(...)
+    local isSecret = secretApi.isSecret
+    if isSecret == nil then return false end
+    for i = 1, select("#", ...) do
+        local value = select(i, ...)
+        local ok, secret = pcall(isSecret, value)
+        if not ok or secret == true then return true end
+    end
+
+    return false
+end
+
+function D4:CanAccessValue(value)
+    if secretApi.isSecret == nil or not D4:IsSecret(value) then return true end
+
+    local canAccess = secretApi.canAccess
+    if canAccess == nil then return false end
     local ok, accessible = pcall(canAccess, value)
     return ok and accessible == true
 end
 
 function D4:CanAccessValues(...)
+    if secretApi.isSecret == nil then return true end
     for i = 1, select("#", ...) do
         if not D4:CanAccessValue(select(i, ...)) then return false end
     end
@@ -513,15 +535,24 @@ end
 
 D4:After(2, function()
     local chatChannels = {}
-    for i, v in pairs(_G) do
-        if string.find(i, "CHAT_MSG_", 1, true) and not tContains(chatChannels, i) then tinsert(chatChannels, i) end
+    if type(ChatTypeGroup) == "table" then
+        for _, events in pairs(ChatTypeGroup) do
+            if type(events) == "table" then
+                for _, event in pairs(events) do
+                    if type(event) == "string" and string.find(event, "CHAT_MSG_", 1, true) == 1 then chatChannels[event] = true end
+                end
+            end
+        end
+    else
+        for i in pairs(_G) do
+            if type(i) == "string" and string.find(i, "CHAT_MSG_", 1, true) then chatChannels[i] = true end
+        end
     end
 
-    for id, channelName in pairs(chatChannels) do
+    chatChannels["CHAT_MSG_CHANNEL"] = true
+    for channelName in pairs(chatChannels) do
         ChatFrame_AddMessageEventFilter(channelName, FixIconChat)
     end
-
-    ChatFrame_AddMessageEventFilter("CHAT_MSG_CHANNEL", FixIconChat)
 end, "D4 1")
 
 if D4:GetWoWBuild() == "CLASSIC" then
@@ -1063,6 +1094,56 @@ function D4:GetTalentIcons()
     return icons
 end
 
+local function PackResults(...)
+    return {
+        ["n"] = select("#", ...),
+        ...
+    }
+end
+
+local function GetCamelotSpecInfo(specInfo, index)
+    local result = PackResults(pcall(specInfo.GetSpecializationInfo, index))
+    if result[1] then return unpack(result, 1, result.n) end
+    return pcall(specInfo.GetSpecializationInfo, {
+        ["specializationIndex"] = index
+    })
+end
+
+local function GetCamelotTraitTab()
+    local classTalents, traits = _G["C_ClassTalents"], _G["C_Traits"]
+    if classTalents == nil or traits == nil or classTalents.GetActiveConfigID == nil or traits.GetGroupDisplayInfoByTreeID == nil or traits.GetGroupCurrencyInfo == nil then return nil, nil end
+    local okConfig, configId = pcall(classTalents.GetActiveConfigID)
+    if not okConfig or configId == nil then return nil, nil end
+    local okInfo, configInfo = pcall(traits.GetConfigInfo, configId)
+    if not okInfo or configInfo == nil or configInfo.treeIDs == nil or configInfo.treeIDs[1] == nil then return nil, nil end
+    local okDisplay, displayInfos = pcall(traits.GetGroupDisplayInfoByTreeID, configInfo.treeIDs[1])
+    if not okDisplay or displayInfos == nil or #displayInfos == 0 then return nil, nil end
+    table.sort(displayInfos, function(a, b) return (a.orderIndex or 0) < (b.orderIndex or 0) end)
+    local groupIds = {}
+    for _, displayInfo in ipairs(displayInfos) do
+        table.insert(groupIds, displayInfo.groupID)
+    end
+
+    local okCurrency, groupInfos = pcall(traits.GetGroupCurrencyInfo, configId, groupIds)
+    if not okCurrency or groupInfos == nil then return nil, nil end
+    local spent = {}
+    for _, groupInfo in ipairs(groupInfos) do
+        local currencyInfo = groupInfo.currencyInfos and groupInfo.currencyInfos[1]
+        if currencyInfo then spent[groupInfo.traitNodeGroupID] = currencyInfo.spent end
+    end
+
+    local bestTab, bestIcon, best = nil, nil, 0
+    for index, displayInfo in ipairs(displayInfos) do
+        local points = spent[displayInfo.groupID] or 0
+        if points > best then
+            best = points
+            bestTab = index
+            bestIcon = displayInfo.icon
+        end
+    end
+    return bestTab, bestIcon
+end
+
 local function GetCamelotTalentInfo()
     local specInfo = _G["C_SpecializationInfo"]
     if specInfo == nil or specInfo.GetSpecializationInfo == nil then return nil, nil end
@@ -1076,10 +1157,7 @@ local function GetCamelotTalentInfo()
     num = num or 3
     local specid, icon, best = nil, nil, 0
     for i = 1, num do
-        local ok, _, _, _, tex, _, _, points = pcall(specInfo.GetSpecializationInfo, {
-            ["specializationIndex"] = i
-        })
-
+        local ok, _, _, _, tex, _, _, points = GetCamelotSpecInfo(specInfo, i)
         if ok and points and points > best then
             best = points
             specid = i
@@ -1088,13 +1166,13 @@ local function GetCamelotTalentInfo()
     end
 
     if specid then return specid, icon end
+    local traitTab, traitIcon = GetCamelotTraitTab()
+    if traitTab then return traitTab, traitIcon end
+
     if specInfo.GetSpecialization then
         local ok, active = pcall(specInfo.GetSpecialization)
         if ok and active then
-            local ok2, _, _, _, tex = pcall(specInfo.GetSpecializationInfo, {
-                ["specializationIndex"] = active
-            })
-
+            local ok2, _, _, _, tex = GetCamelotSpecInfo(specInfo, active)
             if ok2 then return active, tex end
             return active, nil
         end
@@ -1479,7 +1557,7 @@ function D4:GetInspectILvl(unit)
     for _, slotId in ipairs(slots) do
         local itemLink = GetInventoryItemLink(unit, slotId)
         if itemLink then
-            local _, _, _, itemLevel = GetItemInfo(itemLink)
+            local _, _, _, itemLevel = D4:GetItemInfo(itemLink)
             if itemLevel and itemLevel > 0 then
                 totalLevel = totalLevel + itemLevel
                 itemCount = itemCount + 1

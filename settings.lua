@@ -317,9 +317,10 @@ AUTABSetup:SetScript("OnEvent", function(self, event, ...)
             ["icon"] = ICON,
             ["dbtab"] = AUTAB,
             ["dbkey"] = "SHOWMINIMAPBUTTON",
-            ["vTT"] = {{format("|T%d:16:16:0:0|t ArmoryUtils", ICON), "v" .. ArmoryUtils:GetVersion()}, {ArmoryUtils:Trans("LID_LEFTCLICK"), ArmoryUtils:Trans("LID_OPENSETTINGS")}, {ArmoryUtils:Trans("LID_RIGHTCLICK"), ArmoryUtils:Trans("LID_HIDEMINIMAPBUTTON")}},
+            ["vTT"] = {{format("|T%d:16:16:0:0|t ArmoryUtils", ICON), "v" .. ArmoryUtils:GetVersion()}, {ArmoryUtils:Trans("LID_LEFTCLICK"), ArmoryUtils:Trans("LID_OPENSETTINGS")}, {ArmoryUtils:Trans("LID_RIGHTCLICK"), ArmoryUtils:Trans("LID_OPENSETTINGS")}, {ArmoryUtils:Trans("LID_SHIFTRIGHTCLICK"), ArmoryUtils:Trans("LID_HIDEMINIMAPBUTTON")}},
             ["funcL"] = function() ArmoryUtils:ToggleSettings() end,
-            ["funcR"] = function()
+            ["funcR"] = function() ArmoryUtils:ToggleSettings() end,
+            ["funcSR"] = function()
                 ArmoryUtils:SV(AUTAB, "SHOWMINIMAPBUTTON", false)
                 ArmoryUtils:HideMMBtn("ArmoryUtils")
                 ArmoryUtils:MSG("Minimap Button is now hidden.")
