@@ -213,6 +213,7 @@ function ArmoryUtils:AddIlvl(prefix, SLOT, i)
             else
                 SLOT.autexte:SetPoint("TOPLEFT", SLOT.auinfo, "TOPRIGHT", px, -slotbry)
                 SLOT.autextg:SetPoint("BOTTOMLEFT", SLOT.auinfo, "BOTTOMRIGHT", px, slotbry)
+                SLOT.auside = "LEFT"
             end
         elseif AUCharSlotsRight[name] then
             if i == 17 or i == 18 then
@@ -220,6 +221,7 @@ function ArmoryUtils:AddIlvl(prefix, SLOT, i)
             else
                 SLOT.autexte:SetPoint("TOPRIGHT", SLOT.auinfo, "TOPLEFT", -px, -slotbry)
                 SLOT.autextg:SetPoint("BOTTOMRIGHT", SLOT.auinfo, "BOTTOMLEFT", -px, slotbry)
+                SLOT.auside = "RIGHT"
             end
         else
             SLOT.autexte:SetPoint("CENTER", SLOT.auinfo, "CENTER", 0, 0)
@@ -328,6 +330,47 @@ local function ShortenEnchant(text)
     return text
 end
 
+local function GetEnchantMaxWidth(prefix, SLOT)
+    if SLOT.auside == nil then return nil end
+    local leftRef = _G[prefix .. "HeadSlot"]
+    local rightRef = _G[prefix .. "HandsSlot"]
+    if leftRef == nil or rightRef == nil then return nil end
+    local leftEdge, rightEdge = leftRef:GetRight(), rightRef:GetLeft()
+    if leftEdge == nil or rightEdge == nil then return nil end
+    local mid = (leftEdge + rightEdge) / 2
+    if SLOT.auside == "LEFT" then
+        local textLeft = SLOT.autexte:GetLeft()
+        if textLeft == nil then return nil end
+        return mid - textLeft - 4
+    end
+
+    local textRight = SLOT.autexte:GetRight()
+    if textRight == nil then return nil end
+    return textRight - mid - 4
+end
+
+local function SetTruncatedText(fs, textPrefix, text, textSuffix, maxWidth)
+    fs:SetText(textPrefix .. text .. textSuffix)
+    if maxWidth == nil or text == "" or fs:GetStringWidth() <= maxWidth then return end
+    local chars = {}
+    for c in string.gmatch(text, "[%z\1-\127\194-\244][\128-\191]*") do
+        tinsert(chars, c)
+    end
+
+    local lo, hi = 0, #chars - 1
+    while lo < hi do
+        local m = math.ceil((lo + hi) / 2)
+        fs:SetText(textPrefix .. strtrim(table.concat(chars, "", 1, m)) .. ".." .. textSuffix)
+        if fs:GetStringWidth() <= maxWidth then
+            lo = m
+        else
+            hi = m - 1
+        end
+    end
+
+    fs:SetText(textPrefix .. strtrim(table.concat(chars, "", 1, lo)) .. ".." .. textSuffix)
+end
+
 local fixedInspect = true
 local characterIlvlHooked = false
 function ArmoryUtils:UpdateChar(frame, unit, prefix, func)
@@ -393,13 +436,13 @@ function ArmoryUtils:UpdateChar(frame, unit, prefix, func)
                                         if ArmoryUtils:DBGV("ENCHANTONLYICON", true) then
                                             SLOT.autexte:SetText("|cFF00FF00|A:" .. itemEnchantAtlas .. ":16:16:0:0|a")
                                         elseif ArmoryUtils:DBGV("ITEMLEVELSYSTEMSIDEWAYS", true) then
-                                            SLOT.autexte:SetText("|cFF00FF00|A:" .. itemEnchantAtlas .. ":16:16:0:0|a " .. string.sub(itemEnchant, 1, 12) .. "..." .. "|r")
+                                            SetTruncatedText(SLOT.autexte, "|cFF00FF00|A:" .. itemEnchantAtlas .. ":16:16:0:0|a ", itemEnchant or "", "|r", GetEnchantMaxWidth(prefix, SLOT))
                                         else
                                             SLOT.autexte:SetText("|cFF00FF00|A:" .. itemEnchantAtlas .. ":24:24:0:0|a")
                                         end
                                     else
                                         local itemEnchant = ShortenEnchant(enchantString)
-                                        SLOT.autexte:SetText("|cFF00FF00" .. itemEnchant .. "|r")
+                                        SetTruncatedText(SLOT.autexte, "|cFF00FF00", itemEnchant, "|r", GetEnchantMaxWidth(prefix, SLOT))
                                     end
                                 end
 
