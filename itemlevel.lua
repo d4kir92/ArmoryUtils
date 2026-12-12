@@ -316,6 +316,29 @@ local function GetEnchantSlots()
     return enchantSlots[ArmoryUtils:GetWoWBuild()]
 end
 
+local WAND_SUBCLASS = Enum and Enum.ItemWeaponSubclass and Enum.ItemWeaponSubclass.Wand or 19
+local function HasNoRangedSlot()
+    if ArmoryUtils:IsForever() then return false end
+    local build = ArmoryUtils:GetWoWBuild()
+    return build == "RETAIL" or build == "MISTS"
+end
+
+local function HasOffhandItem(unit)
+    if GetInventoryItemLink and GetInventoryItemLink(unit, 17) ~= nil then return true end
+    if GetInventoryItemID and GetInventoryItemID(unit, 17) ~= nil then return true end
+    return false
+end
+
+local function ShouldDoubleMainHand(unit, itemEquipLoc, subClassID)
+    if itemEquipLoc == nil or HasOffhandItem(unit) then return false end
+    if itemEquipLoc == "INVTYPE_2HWEAPON" then return true end
+    if HasNoRangedSlot() then
+        if itemEquipLoc == "INVTYPE_RANGED" then return true end
+        if itemEquipLoc == "INVTYPE_RANGEDRIGHT" and subClassID ~= nil and subClassID ~= WAND_SUBCLASS then return true end
+    end
+    return false
+end
+
 function ArmoryUtils:IsOffhandAWeapon(unit, slotId)
     local itemID = GetInventoryItemID(unit, slotId)
     if not itemID then return false end
@@ -405,7 +428,10 @@ function ArmoryUtils:UpdateChar(frame, unit, prefix, func)
                     SLOT.auarmortext = GetWrongArmorText(unit, slotId, Link)
                     SLOT.austattext = GetWrongStatText(unit, slotId, Link)
                     SLOT.auarmor:SetShown(SLOT.auarmortext ~= nil or SLOT.austattext ~= nil)
-                    local _, _, rarity, _, _, _, _, _, itemEquipLoc = ArmoryUtils:GetItemInfo(Link)
+                    local _, _, rarity, _, _, _, _, _, itemEquipLoc, _, _, _, subClassID = ArmoryUtils:GetItemInfo(Link)
+                    if subClassID == nil and ArmoryUtils.GetItemInfoInstant then
+                        subClassID = select(7, ArmoryUtils:GetItemInfoInstant(Link))
+                    end
                     local ilvl = nil
                     if unit == "player" then
                         local itemLoc = ItemLocation:CreateFromEquipmentSlot(slotId)
@@ -510,13 +536,13 @@ function ArmoryUtils:UpdateChar(frame, unit, prefix, func)
                                 end
                             end
 
-                            -- ignore: shirt, tabard, ammo
-                            if i ~= 4 and i ~= 19 and i ~= 20 and ilvl and ilvl > 1 then
+                            if slotId ~= 0 and slotId ~= 4 and slotId ~= 19 and not (slotId == 18 and HasNoRangedSlot()) and ilvl and ilvl > 1 then
                                 count = count + 1
                                 sum = sum + ilvl
+                                if slotId == 16 and ShouldDoubleMainHand(unit, itemEquipLoc, subClassID) then
+                                    sum = sum + ilvl
+                                end
                             end
-
-                            if i == 16 and itemEquipLoc and itemEquipLoc == "INVTYPE_2HWEAPON" then sum = sum + ilvl end
                             if ArmoryUtils:DBGV("ITEMLEVEL" .. unit, true) then
                                 if not ArmoryUtils:IsAddOnLoaded("DejaCharacterStats") and ArmoryUtils:DBGV("ITEMLEVELNUMBER", true) and ilvl and ilvl > 1 then SLOT.autext:SetText(color.hex .. ilvl) end
                                 local alpha = AUGlowAlpha
@@ -581,9 +607,20 @@ function ArmoryUtils:UpdateChar(frame, unit, prefix, func)
         end
 
         if count > 0 then
-            local max = 17
-            if ArmoryUtils:GetWoWBuild() == "RETAIL" then max = 16 end
-            AUILVL = string.format("%0.2f", sum / max)
+            local avgIlvl = nil
+            if unit == "player" and GetAverageItemLevel then
+                local _, equipped = GetAverageItemLevel()
+                if not ArmoryUtils:IsSecret(equipped) and type(equipped) == "number" and equipped > 0 then
+                    avgIlvl = equipped
+                end
+            end
+
+            if avgIlvl == nil then
+                local max = HasNoRangedSlot() and 16 or 17
+                avgIlvl = sum / max
+            end
+
+            AUILVL = string.format("%0.2f", avgIlvl)
             if ArmoryUtils:GetAUILVL() then
                 if statsPaneValue then
                     if characterIlvlHooked == false then
@@ -759,7 +796,7 @@ function ArmoryUtils:UpdateBag(bag, id)
 end
 
 function ArmoryUtils:CheckInspectSlot(slot)
-    if ArmoryUtils:GetWoWBuild() == "RETAIL" then return slot ~= "AmmoSlot" and slot ~= "ShirtSlot" and slot ~= "TabardSlot" and slot ~= "RangedSlot" end
+    if HasNoRangedSlot() then return slot ~= "AmmoSlot" and slot ~= "ShirtSlot" and slot ~= "TabardSlot" and slot ~= "RangedSlot" end
     return slot ~= "AmmoSlot" and slot ~= "ShirtSlot" and slot ~= "TabardSlot"
 end
 
