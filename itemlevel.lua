@@ -1065,6 +1065,174 @@ function ArmoryUtils:WaitForInspectFrame()
     end, "IFThink")
 end
 
+local itemLevelScrollBaseX = 10
+local itemLevelScrollBaseY = -8
+local itemLevelShiftingScroll = false
+
+local function IsEllesmereStatsStyled()
+    if not ArmoryUtils:IsAddOnLoaded("EllesmereUIBlizzardSkin") then return false end
+    local eui = _G.EllesmereUI
+    if not eui then return false end
+    if type(eui.BlizzWindowSkinsKilled) == "function" and eui.BlizzWindowSkinsKilled() then return false end
+    local db = _G.EllesmereUIDB
+    if type(db) == "table" then
+        if db.themedCharacterSheet == false then return false end
+        if type(db.blizzWindowSkinStyles) == "table" and db.blizzWindowSkinStyles.charsheet == "blizzard" then return false end
+    end
+
+    return true
+end
+
+local function CaptureRegionState(region)
+    if not region then return nil end
+    local points = {}
+    if region.GetNumPoints and region.GetPoint then
+        for i = 1, region:GetNumPoints() do
+            points[i] = {region:GetPoint(i)}
+        end
+    end
+
+    local font, size, flags
+    if region.GetFont then font, size, flags = region:GetFont() end
+    local r, g, b, a
+    if region.GetTextColor then r, g, b, a = region:GetTextColor() end
+    return {
+        points = points,
+        font = font,
+        size = size,
+        flags = flags,
+        r = r,
+        g = g,
+        b = b,
+        a = a
+    }
+end
+
+local function RestoreRegionState(region, state)
+    if not region or not state then return end
+    if region.ClearAllPoints and region.SetPoint and #state.points > 0 then
+        region:ClearAllPoints()
+        for _, p in ipairs(state.points) do
+            region:SetPoint(unpack(p, 1, 5))
+        end
+    end
+
+    if state.font and region.SetFont then region:SetFont(state.font, state.size or 12, state.flags or "") end
+    if state.r and region.SetTextColor then region:SetTextColor(state.r, state.g, state.b, state.a or 1) end
+end
+
+local function ApplyItemLevelCategoryStyle(category, isEllesmere)
+    if not category then return end
+    local header = category.Header
+    local rows = {category.Possible, category.Equipped}
+    if isEllesmere then
+        local eui = _G.EllesmereUI
+        local fontPath = (eui and type(eui.GetFontPath) == "function" and eui.GetFontPath("blizzardSkin")) or STANDARD_TEXT_FONT
+        local es = category.GetEffectiveScale and category:GetEffectiveScale() or 1
+        if not es or es <= 0 then es = 1 end
+        local perfect = eui and eui.PP and eui.PP.perfect or 1
+        local px = perfect / es
+        local r, g, b = 0.65, 0.45, 1.0
+        for _, texInfo in ipairs(category.auNativeHeaderTextures) do
+            texInfo.region:SetAlpha(0)
+        end
+
+        if header.Background then header.Background:SetAlpha(0) end
+        header:ClearAllPoints()
+        header:SetPoint("TOPLEFT", category, "TOPLEFT", 0, 0)
+        header:SetPoint("TOPRIGHT", category, "TOPRIGHT", 0, 0)
+        header:SetHeight(22)
+        if header.Title then
+            header.Title:ClearAllPoints()
+            header.Title:SetPoint("CENTER", header, "CENTER", 0, 0)
+            header.Title:SetFont(fontPath, 11, "")
+            header.Title:SetTextColor(r, g, b, 1)
+        end
+
+        header.auLeftBar:SetColorTexture(r, g, b, 0.8)
+        header.auLeftBar:SetHeight(px)
+        header.auLeftBar:Show()
+        header.auRightBar:SetColorTexture(r, g, b, 0.8)
+        header.auRightBar:SetHeight(px)
+        header.auRightBar:Show()
+        for idx, row in ipairs(rows) do
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", category, "TOPLEFT", 0, -(22 + (idx - 1) * 20))
+            row:SetPoint("TOPRIGHT", category, "TOPRIGHT", 0, -(22 + (idx - 1) * 20))
+            row:SetHeight(20)
+            if row.Background then row.Background:Hide() end
+            if row.Label then
+                row.Label:ClearAllPoints()
+                row.Label:SetPoint("LEFT", row, "LEFT", 8, 0)
+                row.Label:SetFont(fontPath, 11, "")
+                row.Label:SetTextColor(0.7, 0.7, 0.7, 0.8)
+            end
+
+            if row.Value then
+                row.Value:ClearAllPoints()
+                row.Value:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+                row.Value:SetFont(fontPath, 11, "")
+                row.Value:SetTextColor(r, g, b, 1)
+            end
+
+            row.auDivider:SetColorTexture(1, 1, 1, 0.06)
+            row.auDivider:SetHeight(px)
+            row.auDivider:Show()
+        end
+    else
+        for _, texInfo in ipairs(category.auNativeHeaderTextures) do
+            texInfo.region:SetAlpha(texInfo.alpha)
+        end
+
+        header.auLeftBar:Hide()
+        header.auRightBar:Hide()
+        header:ClearAllPoints()
+        header:SetPoint("TOP", category, "TOP", 0, 0)
+        header:SetHeight(category.auNativeHeaderHeight)
+        RestoreRegionState(header.Title, category.auNativeTitleState)
+        category.Possible:ClearAllPoints()
+        category.Possible:SetPoint("TOP", header, "BOTTOM", 0, 0)
+        category.Possible:SetHeight(category.auNativeRowHeight)
+        category.Equipped:ClearAllPoints()
+        category.Equipped:SetPoint("TOP", category.Possible, "BOTTOM", 0, 0)
+        category.Equipped:SetHeight(category.auNativeRowHeight)
+        if category.Possible.Background then category.Possible.Background:Show() end
+        if category.Equipped.Background then category.Equipped.Background:Hide() end
+        for _, row in ipairs(rows) do
+            row.auDivider:Hide()
+            RestoreRegionState(row.Label, row.auNativeLabelState)
+            RestoreRegionState(row.Value, row.auNativeValueState)
+        end
+    end
+end
+
+function ArmoryUtils:LayoutItemLevelCategory()
+    local pane = CharacterStatsPaneScrollBox
+    local category = ArmoryUtils.itemLevelCategory
+    if not pane or not pane.ScrollBox or not category then return end
+    local enabled = ArmoryUtils:DBGV("SHOWITEMLEVELCATEGORY", true)
+    local isEllesmere = IsEllesmereStatsStyled()
+    local height = isEllesmere and 62 or 86
+    local rightInset = isEllesmere and -itemLevelScrollBaseX or -30
+    ApplyItemLevelCategoryStyle(category, isEllesmere)
+    if enabled then
+        category:ClearAllPoints()
+        category:SetPoint("TOPLEFT", pane, "TOPLEFT", itemLevelScrollBaseX, itemLevelScrollBaseY)
+        category:SetPoint("TOPRIGHT", pane, "TOPRIGHT", rightInset, itemLevelScrollBaseY)
+        category:SetHeight(height)
+        category:Show()
+    else
+        category:Hide()
+    end
+
+    if not (pane.ScrollBox.IsProtected and pane.ScrollBox:IsProtected() and InCombatLockdown()) then
+        local targetY = enabled and (itemLevelScrollBaseY - height) or itemLevelScrollBaseY
+        itemLevelShiftingScroll = true
+        pane.ScrollBox:SetPoint("TOPLEFT", pane, "TOPLEFT", itemLevelScrollBaseX, targetY)
+        itemLevelShiftingScroll = false
+    end
+end
+
 function ArmoryUtils:UpdateItemLevelCategory()
     local category = ArmoryUtils.itemLevelCategory
     if not category then return end
@@ -1087,30 +1255,86 @@ end
 function ArmoryUtils:InitItemLevelCategory()
     local pane = CharacterStatsPaneScrollBox
     if not ArmoryUtils:IsForever() or not pane or not pane.ScrollBox or ArmoryUtils.itemLevelCategory then return end
+    if pane.ScrollBox.GetNumPoints and pane.ScrollBox.GetPoint then
+        for i = 1, pane.ScrollBox:GetNumPoints() do
+            local p, rel, _, x, y = pane.ScrollBox:GetPoint(i)
+            if p == "TOPLEFT" and (rel == nil or rel == pane) and type(x) == "number" and type(y) == "number" and not ArmoryUtils:IsSecret(x) and not ArmoryUtils:IsSecret(y) then
+                itemLevelScrollBaseX = x
+                itemLevelScrollBaseY = y
+                break
+            end
+        end
+    end
+
     local category = CreateFrame("Frame", nil, pane)
     ArmoryUtils.itemLevelCategory = category
-    category:SetPoint("TOPLEFT", pane, "TOPLEFT", 10, -8)
-    category:SetPoint("TOPRIGHT", pane, "TOPRIGHT", -30, -8)
-    category:SetHeight(86)
     category.Header = CreateFrame("Frame", nil, category, "CharacterStatFrameCategoryTemplate")
-    category.Header:SetPoint("TOP", category, "TOP", 0, 0)
-    category.Equipped = CreateFrame("Frame", nil, category, "CharacterStatFrameScrollBoxLabelElementTemplate")
+    category.auNativeHeaderHeight = category.Header.GetHeight and category.Header:GetHeight() or 40
+    category.auNativeTitleState = CaptureRegionState(category.Header.Title)
+    category.auNativeHeaderTextures = {}
+    if category.Header.GetRegions then
+        for _, region in ipairs({category.Header:GetRegions()}) do
+            if region and region.IsObjectType and region:IsObjectType("Texture") then
+                tinsert(category.auNativeHeaderTextures, {
+                    region = region,
+                    alpha = region.GetAlpha and region:GetAlpha() or 1
+                })
+            end
+        end
+    end
+
+    category.Header.auLeftBar = category.Header:CreateTexture(nil, "ARTWORK")
+    category.Header.auLeftBar:SetPoint("LEFT", category.Header, "LEFT", 8, 0)
+    category.Header.auLeftBar:SetPoint("RIGHT", category.Header.Title, "LEFT", -6, 0)
+    category.Header.auLeftBar:Hide()
+    category.Header.auRightBar = category.Header:CreateTexture(nil, "ARTWORK")
+    category.Header.auRightBar:SetPoint("LEFT", category.Header.Title, "RIGHT", 6, 0)
+    category.Header.auRightBar:SetPoint("RIGHT", category.Header, "RIGHT", -8, 0)
+    category.Header.auRightBar:Hide()
     category.Possible = CreateFrame("Frame", nil, category, "CharacterStatFrameScrollBoxLabelElementTemplate")
-    category.Possible:SetPoint("TOP", category.Header, "BOTTOM", 0, 0)
-    category.Equipped:SetPoint("TOP", category.Possible, "BOTTOM", 0, 0)
-    category.Equipped:EnableMouse(true)
-    category.Possible:EnableMouse(true)
-    category.Equipped.Background:Hide()
-    category.Possible.Background:Show()
-    pane.ScrollBox:SetPoint("TOPLEFT", pane, "TOPLEFT", 10, -94)
-    pane:HookScript("OnShow", function() ArmoryUtils:UpdateItemLevelCategory() end)
+    category.Equipped = CreateFrame("Frame", nil, category, "CharacterStatFrameScrollBoxLabelElementTemplate")
+    category.auNativeRowHeight = category.Possible.GetHeight and category.Possible:GetHeight() or 22
+    for _, row in ipairs({category.Possible, category.Equipped}) do
+        row:EnableMouse(true)
+        row.auNativeLabelState = CaptureRegionState(row.Label)
+        row.auNativeValueState = CaptureRegionState(row.Value)
+        row.auDivider = row:CreateTexture(nil, "ARTWORK")
+        row.auDivider:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 8, 0)
+        row.auDivider:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -8, 0)
+        row.auDivider:Hide()
+    end
+
+    hooksecurefunc(pane.ScrollBox, "SetPoint", function(sel, point, relativeTo, relativePoint, x, y)
+        if itemLevelShiftingScroll or point ~= "TOPLEFT" then return end
+        local nx, ny = x, y
+        if type(relativeTo) == "number" then
+            nx, ny = relativeTo, relativePoint
+        elseif relativeTo ~= nil and relativeTo ~= pane then
+            return
+        end
+
+        if type(nx) == "number" and type(ny) == "number" and not ArmoryUtils:IsSecret(nx) and not ArmoryUtils:IsSecret(ny) then
+            itemLevelScrollBaseX = nx
+            itemLevelScrollBaseY = ny
+            ArmoryUtils:LayoutItemLevelCategory()
+        end
+    end)
+
+    pane:HookScript("OnShow", function()
+        ArmoryUtils:LayoutItemLevelCategory()
+        ArmoryUtils:UpdateItemLevelCategory()
+    end)
+
     local events = CreateFrame("Frame")
     for _, event in ipairs({"PLAYER_AVG_ITEM_LEVEL_UPDATE", "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_DELAYED", "GET_ITEM_INFO_RECEIVED"}) do
         ArmoryUtils:RegisterEvent(events, event)
     end
+
     events:SetScript("OnEvent", function()
         if pane:IsShown() then ArmoryUtils:UpdateItemLevelCategory() end
     end)
+
+    ArmoryUtils:LayoutItemLevelCategory()
     ArmoryUtils:UpdateItemLevelCategory()
 end
 function ArmoryUtils:InitItemLevel()

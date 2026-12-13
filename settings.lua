@@ -123,6 +123,7 @@ local function ApplyDefaults()
     AUTAB = AUTAB or {}
     ArmoryUtils:SV(AUTAB, "SHOWMINIMAPBUTTON", ArmoryUtils:GV(AUTAB, "SHOWMINIMAPBUTTON", ShowMinimapButtonDefault()))
     ArmoryUtils:SV(AUTAB, "SHOWITEMLEVEL", ArmoryUtils:GV(AUTAB, "SHOWITEMLEVEL", true))
+    ArmoryUtils:SV(AUTAB, "SHOWITEMLEVELCATEGORY", ArmoryUtils:GV(AUTAB, "SHOWITEMLEVELCATEGORY", true))
     ArmoryUtils:SV(AUTAB, "ENCHANTONLYICON", ArmoryUtils:GV(AUTAB, "ENCHANTONLYICON", true))
     ArmoryUtils:SV(AUTAB, "HIDEMAXUPGRADE", ArmoryUtils:GV(AUTAB, "HIDEMAXUPGRADE", false))
     ArmoryUtils:SV(AUTAB, "WRONGARMORTYPE", ArmoryUtils:GV(AUTAB, "WRONGARMORTYPE", true))
@@ -205,6 +206,20 @@ function ArmoryUtils:InitSettings()
             end
         end
     })
+
+    if ArmoryUtils:IsForever() then
+        au_settings:AddCheckbox({
+            ["label"] = "LID_SHOWITEMLEVELCATEGORY",
+            ["tooltip"] = "LID_SHOWITEMLEVELCATEGORYTT",
+            ["search"] = "SHOWITEMLEVELCATEGORY",
+            ["added"] = "2026-12-13",
+            ["value"] = ArmoryUtils:GV(AUTAB, "SHOWITEMLEVELCATEGORY", true),
+            ["func"] = function(value)
+                ArmoryUtils:SV(AUTAB, "SHOWITEMLEVELCATEGORY", value)
+                if ArmoryUtils.LayoutItemLevelCategory then ArmoryUtils:LayoutItemLevelCategory() end
+            end
+        })
+    end
 
     if C_Item and C_Item.GetItemUpgradeInfo then
         au_settings:AddCheckbox({
