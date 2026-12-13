@@ -660,6 +660,271 @@ end
 
 local bagSetups = {}
 local bagUpdatePending = false
+local bankOverlays = setmetatable({}, {
+    __mode = "k"
+})
+
+local bankHooks = {}
+
+local function GetBankPanels()
+    local panels = {}
+    local seen = {}
+    local candidates = {BankPanel, BankFrame and BankFrame.BankPanel, AccountBankPanel, BankFrame and BankFrame.AccountBankPanel}
+    for i = 1, 4 do
+        local panel = candidates[i]
+        if panel and not seen[panel] then
+            seen[panel] = true
+            tinsert(panels, panel)
+        end
+    end
+
+    return panels
+end
+
+local function IsAnyBankShown()
+    if BankFrame and BankFrame:IsShown() then return true end
+    for _, panel in ipairs(GetBankPanels()) do
+        if panel:IsShown() then return true end
+    end
+
+    return false
+end
+
+local function IsAnyBagOrBankShown()
+    if IsAnyBankShown() then return true end
+    if ContainerFrameCombinedBags and ContainerFrameCombinedBags:IsShown() then return true end
+    for _, bagName in pairs(tab) do
+        local bag = _G[bagName]
+        if bag and bag:IsShown() then return true end
+    end
+
+    return false
+end
+
+local function GetBankButtonBagSlot(button)
+    if not button then return nil, nil end
+    local bagID = button.GetBankTabID and button:GetBankTabID() or (button.GetBagID and button:GetBagID())
+    local slotID = button.GetContainerSlotID and button:GetContainerSlotID() or (button.GetID and button:GetID())
+    return bagID, slotID
+end
+
+local function GetBankOverlay(button)
+    local overlay = bankOverlays[button]
+    if overlay == nil then
+        overlay = CreateFrame("FRAME", nil, button)
+        overlay:SetAllPoints(button)
+        overlay:SetFrameLevel((button:GetFrameLevel() or 0) + 10)
+        overlay:EnableMouse(false)
+        overlay.autext = overlay:CreateFontString(nil, "OVERLAY")
+        local fs = (type(AUTAB) == "table" and AUTAB["ILVLFONTSIZE"]) or 11
+        overlay.autext:SetFont(STANDARD_TEXT_FONT, fs, "OUTLINE")
+        overlay.autext:SetShadowOffset(1, -1)
+        overlay.autext:SetPoint("TOP", overlay, "TOP", 0, 0)
+        overlay.auborder = overlay:CreateTexture(nil, "OVERLAY")
+        overlay.auborder:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+        overlay.auborder:SetBlendMode("ADD")
+        overlay.auborder:SetAlpha(1)
+        overlay.auborder:SetVertexColor(1, 1, 1, 0)
+        overlay.auborder:SetPoint("CENTER")
+        ArmoryUtils:AddIlvlText(overlay.autext)
+        bankOverlays[button] = overlay
+    end
+
+    overlay:SetFrameLevel((button:GetFrameLevel() or 0) + 10)
+    if not overlay.auSized then
+        local name = ArmoryUtils:GetName(button)
+        local NormalTexture = button.NormalTexture or (name and _G[name .. "NormalTexture"])
+        local sw, sh
+        if NormalTexture and NormalTexture.GetSize then sw, sh = NormalTexture:GetSize() end
+        if not sw or sw <= 0 or not sh or sh <= 0 then
+            local bw, bh = button:GetSize()
+            if bw and bw > 0 and bh and bh > 0 then
+                sw = bw * 1.65
+                sh = bh * 1.65
+            end
+        end
+
+        if sw and sw > 0 and sh and sh > 0 then
+            overlay.auborder:SetWidth(sw)
+            overlay.auborder:SetHeight(sh)
+            overlay.auSized = true
+        else
+            overlay.auborder:SetWidth(62)
+            overlay.auborder:SetHeight(62)
+        end
+    end
+
+    return overlay
+end
+
+local function ApplyContainerItemIlvl(autext, auborder, bagID, slotID, slotLink)
+    if slotLink == nil and bagID ~= nil and slotID ~= nil then slotLink = ArmoryUtils:GetContainerItemLink(bagID, slotID) end
+    if slotLink and not ArmoryUtils:IsSecret(slotLink) then
+        local _, _, rarity, _, _, _, _, _, _, _, _, classID, subclassID = ArmoryUtils:GetItemInfo(slotLink)
+        if classID == nil and ArmoryUtils.GetItemInfoInstant then _, _, _, _, _, classID, subclassID = ArmoryUtils:GetItemInfoInstant(slotLink) end
+        if rarity == nil and bagID ~= nil and slotID ~= nil then
+            local info = ArmoryUtils:GetContainerItemInfo(bagID, slotID)
+            if type(info) == "table" and not ArmoryUtils:IsSecret(info.quality) then rarity = info.quality end
+        end
+
+        local ilvl = ArmoryUtils:GetDetailedItemLevelInfo(slotLink)
+        if (ilvl == nil or ArmoryUtils:IsSecret(ilvl)) and bagID ~= nil and slotID ~= nil and ItemLocation and ItemLocation.CreateFromBagAndSlot and C_Item and C_Item.DoesItemExist and C_Item.GetCurrentItemLevel then
+            local loc = ItemLocation:CreateFromBagAndSlot(bagID, slotID)
+            if loc and C_Item.DoesItemExist(loc) then ilvl = C_Item.GetCurrentItemLevel(loc) end
+        end
+
+        if ArmoryUtils:IsSecret(ilvl) then ilvl = nil end
+        if ArmoryUtils:IsSecret(rarity) then rarity = nil end
+        if ArmoryUtils:IsSecret(classID) then classID = nil end
+        if ArmoryUtils:IsSecret(subclassID) then subclassID = nil end
+        local color = rarity and ITEM_QUALITY_COLORS[rarity]
+        if ilvl and color and ArmoryUtils:DBGV("ITEMLEVEL", true) then
+            if not ArmoryUtils:IsAddOnLoaded("DejaCharacterStats") and ArmoryUtils:DBGV("ITEMLEVELNUMBER", true) and (AUClassIDs[classID] or (classID == 15 and AUSubClassIDs15[subclassID])) and ilvl > 1 then
+                autext:SetText(color.hex .. ilvl)
+            else
+                autext:SetText("")
+            end
+
+            local alpha = AUGlowAlpha
+            if color.r == 1 and color.g == 1 and color.b == 1 then alpha = alpha - 0.2 end
+            if rarity and rarity > 1 and ArmoryUtils:DBGV("ITEMLEVELBORDER", true) then
+                auborder:SetVertexColor(color.r, color.g, color.b, alpha)
+            else
+                auborder:SetVertexColor(1, 1, 1, 0)
+            end
+        else
+            autext:SetText("")
+            auborder:SetVertexColor(1, 1, 1, 0)
+        end
+    else
+        autext:SetText("")
+        auborder:SetVertexColor(1, 1, 1, 0)
+    end
+end
+
+local function HookBankPanel(panel)
+    if not panel or bankHooks[panel] then return end
+    bankHooks[panel] = true
+    if panel.HookScript then panel:HookScript("OnShow", function(sel) ArmoryUtils:UpdateBankPanel(sel, true) end) end
+    if panel.GenerateItemSlotsForSelectedTab then hooksecurefunc(panel, "GenerateItemSlotsForSelectedTab", function(sel) ArmoryUtils:UpdateBankPanel(sel, true) end) end
+    if panel.RefreshAllItemsForSelectedTab then hooksecurefunc(panel, "RefreshAllItemsForSelectedTab", function(sel) ArmoryUtils:UpdateBankPanel(sel, true) end) end
+    if panel.RefreshBankPanel then hooksecurefunc(panel, "RefreshBankPanel", function(sel) ArmoryUtils:UpdateBankPanel(sel, true) end) end
+end
+
+function ArmoryUtils:UpdateBankButton(button, bagID, slotID)
+    if not button then return end
+    local slotLink = nil
+    if bagID ~= nil and slotID ~= nil then slotLink = ArmoryUtils:GetContainerItemLink(bagID, slotID) end
+    local overlay = bankOverlays[button]
+    if overlay == nil then
+        if not slotLink or ArmoryUtils:IsSecret(slotLink) then return end
+        overlay = GetBankOverlay(button)
+    else
+        overlay:SetFrameLevel((button:GetFrameLevel() or 0) + 10)
+    end
+
+    ApplyContainerItemIlvl(overlay.autext, overlay.auborder, bagID, slotID, slotLink)
+end
+
+function ArmoryUtils:UpdateBankPanel(panel, force)
+    if not panel or not panel.EnumerateValidItems then return end
+    if not force and panel.IsShown and not panel:IsShown() then return end
+    local canUseBank = true
+    if C_Bank and C_Bank.CanUseBank and panel.GetActiveBankType then
+        local bankType = panel:GetActiveBankType()
+        if bankType ~= nil then canUseBank = C_Bank.CanUseBank(bankType) end
+    end
+
+    for a, b in panel:EnumerateValidItems() do
+        local itemButton = type(b) == "table" and b or a
+        if type(itemButton) == "table" then
+            if canUseBank then
+                local bagID, slotID = GetBankButtonBagSlot(itemButton)
+                ArmoryUtils:UpdateBankButton(itemButton, bagID, slotID)
+            else
+                ArmoryUtils:UpdateBankButton(itemButton, nil, nil)
+            end
+        end
+    end
+end
+
+function ArmoryUtils:UpdateBankIlvl()
+    for _, panel in ipairs(GetBankPanels()) do
+        ArmoryUtils:UpdateBankPanel(panel, false)
+    end
+
+    if BankFrame and BankFrame:IsShown() and _G["BankFrameItem1"] then
+        local bankBagID = BANK_CONTAINER or -1
+        local numSlots = NUM_BANKGENERIC_SLOTS or ArmoryUtils:GetContainerNumSlots(bankBagID) or 28
+        for i = 1, numSlots do
+            local btn = _G["BankFrameItem" .. i]
+            if btn and not btn.isBag then ArmoryUtils:UpdateBankButton(btn, bankBagID, i) end
+        end
+    end
+
+    if ReagentBankFrame and ReagentBankFrame:IsShown() and _G["ReagentBankFrameItem1"] then
+        local reagentBagID = REAGENTBANK_CONTAINER or -3
+        local numSlots = ArmoryUtils:GetContainerNumSlots(reagentBagID) or 98
+        for i = 1, numSlots do
+            local btn = _G["ReagentBankFrameItem" .. i]
+            if btn and not btn.isBag then ArmoryUtils:UpdateBankButton(btn, reagentBagID, i) end
+        end
+    end
+end
+
+function ArmoryUtils:InitBankHooks()
+    for _, panel in ipairs(GetBankPanels()) do
+        HookBankPanel(panel)
+    end
+
+    if not bankHooks.mixin then
+        if BankPanelItemButtonMixin and BankPanelItemButtonMixin.Refresh then
+            bankHooks.mixin = true
+            hooksecurefunc(BankPanelItemButtonMixin, "Refresh", function(sel)
+                local bagID, slotID = GetBankButtonBagSlot(sel)
+                ArmoryUtils:UpdateBankButton(sel, bagID, slotID)
+            end)
+        elseif AccountBankPanelItemButtonMixin and AccountBankPanelItemButtonMixin.Refresh then
+            bankHooks.mixin = true
+            hooksecurefunc(AccountBankPanelItemButtonMixin, "Refresh", function(sel)
+                local bagID, slotID = GetBankButtonBagSlot(sel)
+                ArmoryUtils:UpdateBankButton(sel, bagID, slotID)
+            end)
+        end
+    end
+
+    if not bankHooks.bankFrame and BankFrame then
+        bankHooks.bankFrame = true
+        BankFrame:HookScript("OnShow", function()
+            ArmoryUtils:InitBankHooks()
+            ArmoryUtils:UpdateBankIlvl()
+        end)
+    end
+
+    if not bankHooks.reagentFrame and ReagentBankFrame then
+        bankHooks.reagentFrame = true
+        ReagentBankFrame:HookScript("OnShow", function() ArmoryUtils:UpdateBankIlvl() end)
+    end
+
+    if not bankHooks.legacyUpdate and BankFrameItemButton_Update then
+        bankHooks.legacyUpdate = true
+        hooksecurefunc("BankFrameItemButton_Update", function(button)
+            if button and not button.isBag and button.GetID then
+                local slotID = button:GetID()
+                local parent = button:GetParent()
+                local bagID = nil
+                if ReagentBankFrame and parent == ReagentBankFrame then
+                    bagID = REAGENTBANK_CONTAINER or -3
+                elseif slotID and _G["BankFrameItem" .. slotID] == button then
+                    bagID = BANK_CONTAINER or -1
+                end
+
+                if bagID then ArmoryUtils:UpdateBankButton(button, bagID, slotID) end
+            end
+        end)
+    end
+end
+
 function ArmoryUtils:UpdateBagsIlvl(event)
     if ContainerFrameCombinedBags then
         if bagSetups[ContainerFrameCombinedBags] == nil then
@@ -681,44 +946,15 @@ function ArmoryUtils:UpdateBagsIlvl(event)
             ArmoryUtils:UpdateBag(bag, x - 1)
         end
     end
+
+    ArmoryUtils:UpdateBankIlvl()
 end
 
 function ArmoryUtils:UpdateBagItem(bagID, size, SLOT, i)
     if SLOT then
         local slotID = i
-        local slotLink = ArmoryUtils:GetContainerItemLink(bagID, slotID)
         ArmoryUtils:AddIlvl(nil, SLOT, slotID)
-        if slotLink then
-            local _, _, rarity, _, _, _, _, _, _, _, _, classID, subclassID = ArmoryUtils:GetItemInfo(slotLink)
-            local ilvl, _, _ = ArmoryUtils:GetDetailedItemLevelInfo(slotLink)
-            local color = ITEM_QUALITY_COLORS[rarity]
-            if ilvl and color then
-                if ArmoryUtils:DBGV("ITEMLEVEL", true) then
-                    if not ArmoryUtils:IsAddOnLoaded("DejaCharacterStats") and ArmoryUtils:DBGV("ITEMLEVELNUMBER", true) and (AUClassIDs[classID] or (classID == 15 and AUSubClassIDs15[subclassID])) and ilvl and ilvl > 1 then
-                        SLOT.autext:SetText(color.hex .. ilvl)
-                    else
-                        SLOT.autext:SetText("")
-                    end
-
-                    local alpha = AUGlowAlpha
-                    if color.r == 1 and color.g == 1 and color.b == 1 then alpha = alpha - 0.2 end
-                    if rarity and rarity > 1 and ArmoryUtils:DBGV("ITEMLEVELBORDER", true) then
-                        SLOT.auborder:SetVertexColor(color.r, color.g, color.b, alpha)
-                    else
-                        SLOT.auborder:SetVertexColor(1, 1, 1, 0)
-                    end
-                else
-                    SLOT.autext:SetText("")
-                    SLOT.auborder:SetVertexColor(1, 1, 1, 0)
-                end
-            else
-                SLOT.autext:SetText("")
-                SLOT.auborder:SetVertexColor(1, 1, 1, 0)
-            end
-        else
-            SLOT.autext:SetText("")
-            SLOT.auborder:SetVertexColor(1, 1, 1, 0)
-        end
+        ApplyContainerItemIlvl(SLOT.autext, SLOT.auborder, bagID, slotID)
     end
 end
 
@@ -935,6 +1171,13 @@ function ArmoryUtils:InitItemLevel()
         ArmoryUtils:RegisterEvent(frame, "QUEST_ACCEPTED")
         ArmoryUtils:RegisterEvent(frame, "UNIT_QUEST_LOG_CHANGED")
         ArmoryUtils:RegisterEvent(frame, "BAG_UPDATE")
+        ArmoryUtils:RegisterEvent(frame, "BAG_UPDATE_DELAYED")
+        ArmoryUtils:RegisterEvent(frame, "BANKFRAME_OPENED")
+        ArmoryUtils:RegisterEvent(frame, "PLAYERBANKSLOTS_CHANGED")
+        ArmoryUtils:RegisterEvent(frame, "PLAYERREAGENTBANKSLOTS_CHANGED")
+        ArmoryUtils:RegisterEvent(frame, "PLAYER_ACCOUNT_BANK_TAB_SLOTS_CHANGED")
+        ArmoryUtils:RegisterEvent(frame, "BANK_TABS_CHANGED")
+        ArmoryUtils:RegisterEvent(frame, "GET_ITEM_INFO_RECEIVED")
         ArmoryUtils:RegisterEvent(frame, "UNIT_INVENTORY_CHANGED")
         ArmoryUtils:RegisterEvent(frame, "ITEM_LOCK_CHANGED")
         ArmoryUtils:RegisterEvent(frame, "DISPLAY_SIZE_CHANGED")
@@ -942,6 +1185,12 @@ function ArmoryUtils:InitItemLevel()
         ArmoryUtils:RegisterEvent(frame, "BAG_NEW_ITEMS_UPDATED")
         ArmoryUtils:RegisterEvent(frame, "BAG_SLOT_FLAGS_UPDATED")
         ArmoryUtils:OnEvent(frame, function(sel, event, ...)
+            if event == "GET_ITEM_INFO_RECEIVED" and not IsAnyBagOrBankShown() then return end
+            if event == "BANKFRAME_OPENED" then
+                ArmoryUtils:InitBankHooks()
+                ArmoryUtils:UpdateBankIlvl()
+            end
+
             if not bagUpdatePending then
                 bagUpdatePending = true
                 C_Timer.After(0.1, function()
@@ -951,6 +1200,7 @@ function ArmoryUtils:InitItemLevel()
             end
         end, "UpdateBagsIlvl")
 
+        ArmoryUtils:InitBankHooks()
         ArmoryUtils:UpdateBagsIlvl()
     end
 
