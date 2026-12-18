@@ -1,6 +1,6 @@
 local _, ArmoryUtils = ...
 local ICON = ArmoryUtils:GetAddonIcon()
-local DEFAULT_WIDTH = 460
+local DEFAULT_WIDTH = 610
 local DEFAULT_HEIGHT = 520
 local DEFAULT_ILVLFONTSIZE = 11
 local DEFAULT_SIDEFONTSIZE = 11
@@ -30,42 +30,17 @@ function ArmoryUtils:SetLanguage(lang)
     if not languageNames[lang] or lang == ArmoryUtils:GetLanguage() or type(AUTAB) ~= "table" then return end
     AUTAB["LANGUAGE"] = lang ~= GetLocale() and lang or nil
     if ArmoryUtils.UpdateItemLevelCategory then ArmoryUtils:UpdateItemLevelCategory() end
-    if not au_settings then return end
-    for _, refresh in ipairs(au_settings.languageRefresh) do
-        refresh()
+    if au_settings then
+        if au_settings.RefreshLanguage then au_settings:RefreshLanguage() end
+        if au_settings.Language then au_settings.Language:SetText(ArmoryUtils:GetLanguageName()) end
+        if au_settings.search then au_settings:Filter(au_settings.search:GetText()) end
     end
 
-    au_settings.Language:SetText(ArmoryUtils:GetLanguageName())
-    au_settings.search.Hint:SetText(ArmoryUtils:Trans("LID_SEARCH"))
-    au_settings:Filter(au_settings.search:GetText())
+    if ArmoryUtils.WhatsNew then ArmoryUtils.WhatsNew:RefreshLanguage() end
 end
 
-local function AddLanguageSelector(window)
-    window.languageRefresh = {}
-    for _, method in ipairs({"AddCategory", "AddCheckbox", "AddSlider"}) do
-        local add = window[method]
-        window[method] = function(self, tab)
-            local key = tab.label
-            tab.label = ArmoryUtils:Trans(key)
-            local widget = add(self, tab)
-            local element = self.elements[#self.elements]
-            local function Refresh()
-                local text = ArmoryUtils:Trans(key)
-                if method == "AddSlider" then
-                    widget.Label:SetText(text .. ": " .. widget.slider:GetValue())
-                else
-                    widget.Label:SetText(text)
-                end
-
-                ArmoryUtils.UI:SetLabel(element, text)
-            end
-
-            if method == "AddSlider" then widget.slider:HookScript("OnValueChanged", Refresh) end
-            table.insert(self.languageRefresh, Refresh)
-            return widget
-        end
-    end
-
+local function AddLanguageButton(window)
+    local btnName = (ArmoryUtils:GetName(window) or "ArmoryUtils") .. "_Language"
     function window.LanguageMenu(_, root)
         root:CreateTitle(ArmoryUtils:Trans("LID_LANGUAGE"))
         for _, info in ipairs(ArmoryUtils.LANGUAGES) do
@@ -75,7 +50,7 @@ local function AddLanguageSelector(window)
     end
 
     if ArmoryUtils:GetWoWBuild() == "RETAIL" and ArmoryUtils:CheckTemplates("WowStyle1DropdownTemplate") then
-        window.Language = CreateFrame("DropdownButton", "ArmoryUtilsSettings_Language", window.titleBar or window, "WowStyle1DropdownTemplate")
+        window.Language = CreateFrame("DropdownButton", btnName, window.titleBar or window, "WowStyle1DropdownTemplate")
         window.Language:SetScale(0.8)
         window.Language:SetSize(162.5, 25)
         window.Language:SetPoint("TOPLEFT", window.titleBar or window, "TOPLEFT", 10, -1.25)
@@ -83,7 +58,7 @@ local function AddLanguageSelector(window)
         window.Language:SetTooltip(function(tooltip) tooltip:SetText(ArmoryUtils:Trans("LID_LANGUAGE")) end)
         window.Language:SetupMenu(window.LanguageMenu)
     else
-        window.Language = ArmoryUtils:CreateButton("ArmoryUtilsSettings_Language", window.titleBar or window)
+        window.Language = ArmoryUtils:CreateButton(btnName, window.titleBar or window)
         window.Language:SetSize(130, 20)
         window.Language:SetPoint("TOPLEFT", window.titleBar or window, "TOPLEFT", 7, -2)
         window.Language.Arrow = window.Language:CreateTexture(nil, "OVERLAY")
@@ -113,6 +88,9 @@ local function AddLanguageSelector(window)
     end
 
     window.Language:SetText(ArmoryUtils:GetLanguageName())
+    return function()
+        if window.Language then window.Language:SetText(ArmoryUtils:GetLanguageName()) end
+    end
 end
 
 local function ShowMinimapButtonDefault()
@@ -128,6 +106,8 @@ local function ApplyDefaults()
     ArmoryUtils:SV(AUTAB, "HIDEMAXUPGRADE", ArmoryUtils:GV(AUTAB, "HIDEMAXUPGRADE", false))
     ArmoryUtils:SV(AUTAB, "WRONGARMORTYPE", ArmoryUtils:GV(AUTAB, "WRONGARMORTYPE", true))
     ArmoryUtils:SV(AUTAB, "WRONGPRIMARYSTAT", ArmoryUtils:GV(AUTAB, "WRONGPRIMARYSTAT", true))
+    ArmoryUtils:SV(AUTAB, "SHOWEQUIPMENTSETS", ArmoryUtils:GV(AUTAB, "SHOWEQUIPMENTSETS", false))
+    ArmoryUtils:SV(AUTAB, "EQUIPMENTSETPOSITION", ArmoryUtils:GV(AUTAB, "EQUIPMENTSETPOSITION", "TOPRIGHT"))
     ArmoryUtils:SV(AUTAB, "ILVLFONTSIZE", ArmoryUtils:GV(AUTAB, "ILVLFONTSIZE", DEFAULT_ILVLFONTSIZE))
     ArmoryUtils:SV(AUTAB, "SIDEFONTSIZE", ArmoryUtils:GV(AUTAB, "SIDEFONTSIZE", DEFAULT_SIDEFONTSIZE))
 end
@@ -156,24 +136,36 @@ end
 
 function ArmoryUtils:InitSettings()
     ApplyDefaults()
+    AUTAB["WHATSNEW"] = AUTAB["WHATSNEW"] or {}
+    local windowTitle = format("|T%d:16:16:0:0|t ArmoryUtils v%s", ICON, ArmoryUtils:GetVersion())
     au_settings = ArmoryUtils:CreateUIWindow({
         ["name"] = "ArmoryUtilsSettings",
         ["escClose"] = false,
         ["pTab"] = {"CENTER"},
         ["width"] = ArmoryUtils:GV(AUTAB, "WINDOWWIDTH", DEFAULT_WIDTH),
         ["height"] = ArmoryUtils:GV(AUTAB, "WINDOWHEIGHT", DEFAULT_HEIGHT),
-        ["minWidth"] = 360,
+        ["minWidth"] = 460,
         ["minHeight"] = 240,
+        ["navigation"] = true,
         ["onResize"] = function(width, height)
             ArmoryUtils:SV(AUTAB, "WINDOWWIDTH", width)
             ArmoryUtils:SV(AUTAB, "WINDOWHEIGHT", height)
         end,
         ["getCollapsed"] = function(key) return GetCollapsed(key) end,
         ["setCollapsed"] = function(key, collapsed) SetCollapsed(key, collapsed) end,
-        ["title"] = format("|T%d:16:16:0:0|t ArmoryUtils v%s", ICON, ArmoryUtils:GetVersion())
+        ["title"] = windowTitle
     })
 
-    AddLanguageSelector(au_settings)
+    AddLanguageButton(au_settings)
+    ArmoryUtils.WhatsNew = ArmoryUtils:CreateUIWhatsNew({
+        ["name"] = "ArmoryUtilsWhatsNew",
+        ["title"] = windowTitle,
+        ["db"] = AUTAB["WHATSNEW"],
+        ["since"] = "2026-12-13",
+        ["getSettings"] = function() return au_settings end,
+        ["addLanguageButton"] = function(win) return AddLanguageButton(win) end
+    })
+
     au_settings:EnableKeyboard(true)
     au_settings:SetPropagateKeyboardInput(true)
     au_settings:SetScript("OnKeyDown", function(window, key)
@@ -181,11 +173,25 @@ function ArmoryUtils:InitSettings()
         if key == "ESCAPE" then window:Hide() end
     end)
 
+    local whatsNewShown = false
     au_settings:RegisterEvent("PLAYER_ENTERING_WORLD")
-    au_settings:HookScript("OnEvent", function(window, event) if event == "PLAYER_ENTERING_WORLD" then window:Hide() end end)
+    au_settings:HookScript("OnEvent", function(window, event)
+        if event ~= "PLAYER_ENTERING_WORLD" then return end
+        window:Hide()
+        if whatsNewShown then return end
+        whatsNewShown = true
+        if C_Timer and C_Timer.After then
+            C_Timer.After(2, function()
+                if ArmoryUtils.WhatsNew then ArmoryUtils.WhatsNew:ShowIfNew() end
+            end)
+        elseif ArmoryUtils.WhatsNew then
+            ArmoryUtils.WhatsNew:ShowIfNew()
+        end
+    end)
+
     au_settings:SuspendLayout()
     au_settings:AddSearch({
-        ["label"] = ArmoryUtils:Trans("LID_SEARCH")
+        ["label"] = "LID_SEARCH"
     })
 
     au_settings:AddCategory({
@@ -206,6 +212,8 @@ function ArmoryUtils:InitSettings()
             end
         end
     })
+
+    ArmoryUtils.WhatsNew:AddSettingsCheckbox(au_settings, "2026-12-18")
 
     if ArmoryUtils:IsForever() then
         au_settings:AddCheckbox({
@@ -272,6 +280,59 @@ function ArmoryUtils:InitSettings()
         end
     })
 
+    if ArmoryUtils.HasEquipmentManager and ArmoryUtils:HasEquipmentManager() then
+        au_settings:AddCategory({
+            ["label"] = "LID_EQUIPMENTSETS",
+            ["key"] = "EQUIPMENTSETS"
+        })
+
+        au_settings:AddCheckbox({
+            ["label"] = "LID_SHOWEQUIPMENTSETS",
+            ["tooltip"] = "LID_SHOWEQUIPMENTSETSTT",
+            ["search"] = "SHOWEQUIPMENTSETS EQUIPMENT SETS",
+            ["added"] = "2026-12-18",
+            ["value"] = ArmoryUtils:GV(AUTAB, "SHOWEQUIPMENTSETS", false),
+            ["func"] = function(value)
+                ArmoryUtils:SV(AUTAB, "SHOWEQUIPMENTSETS", value)
+                au_settings:UpdateDependencies()
+                if ArmoryUtils.UpdateEquipmentSets then ArmoryUtils:UpdateEquipmentSets() end
+            end
+        })
+
+        local posDropdown = au_settings:AddDropdown({
+            ["label"] = "LID_EQUIPMENTSETPOSITION",
+            ["tooltip"] = "LID_EQUIPMENTSETPOSITIONTT",
+            ["search"] = "EQUIPMENTSETPOSITION EQUIPMENT SETS POSITION",
+            ["added"] = "2026-12-18",
+            ["width"] = 160,
+            ["value"] = ArmoryUtils:GV(AUTAB, "EQUIPMENTSETPOSITION", "TOPRIGHT"),
+            ["choices"] = {
+                {
+                    ["value"] = "TOPRIGHT",
+                    ["label"] = "LID_POSTOPRIGHT"
+                },
+                {
+                    ["value"] = "TOPLEFT",
+                    ["label"] = "LID_POSTOPLEFT"
+                },
+                {
+                    ["value"] = "BOTTOMRIGHT",
+                    ["label"] = "LID_POSBOTTOMRIGHT"
+                },
+                {
+                    ["value"] = "BOTTOMLEFT",
+                    ["label"] = "LID_POSBOTTOMLEFT"
+                }
+            },
+            ["func"] = function(value)
+                ArmoryUtils:SV(AUTAB, "EQUIPMENTSETPOSITION", value)
+                if ArmoryUtils.UpdateEquipmentSets then ArmoryUtils:UpdateEquipmentSets() end
+            end
+        })
+
+        au_settings:AddDependency(posDropdown, function() return ArmoryUtils:GV(AUTAB, "SHOWEQUIPMENTSETS", false) end)
+    end
+
     au_settings:AddCategory({
         ["label"] = "LID_TEXTSIZES",
         ["key"] = "TEXTSIZES"
@@ -317,6 +378,7 @@ function ArmoryUtils:InitSettings()
         ["func"] = function(value) ArmoryUtils:SV(AUTAB, "SHOWITEMLEVEL", value) end
     })
 
+    au_settings:UpdateDependencies()
     au_settings:ResumeLayout()
 end
 

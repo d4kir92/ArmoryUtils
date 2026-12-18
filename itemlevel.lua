@@ -183,6 +183,7 @@ function ArmoryUtils:AddIlvl(prefix, SLOT, i)
         SLOT.auinfo:SetFrameLevel(200)
         SLOT.auinfo:EnableMouse(false)
         SLOT.autext = SLOT.auinfo:CreateFontString("SLOT.autext", "OVERLAY")
+        if SLOT.autext.SetDrawLayer then SLOT.autext:SetDrawLayer("OVERLAY", 7) end
         SLOT.autext:SetFont(STANDARD_TEXT_FONT, 12, "OUTLINE")
         SLOT.autext:SetShadowOffset(1, -1)
         SLOT.autexth = SLOT.auinfo:CreateFontString("SLOT.autexth", "OVERLAY")
@@ -665,6 +666,350 @@ local bankOverlays = setmetatable({}, {
 })
 
 local bankHooks = {}
+local EqSets = {
+    ["map"] = {},
+    ["dirty"] = true,
+    ["size"] = 14,
+    ["gap"] = 1,
+    ["pad"] = 1,
+    ["positions"] = {
+        ["TOPRIGHT"] = {
+            ["point"] = "TOPRIGHT",
+            ["dirX"] = -1,
+            ["dirY"] = -1,
+            ["padX"] = -1,
+            ["padY"] = -1
+        },
+        ["TOPLEFT"] = {
+            ["point"] = "TOPLEFT",
+            ["dirX"] = 1,
+            ["dirY"] = -1,
+            ["padX"] = 1,
+            ["padY"] = -1
+        },
+        ["BOTTOMRIGHT"] = {
+            ["point"] = "BOTTOMRIGHT",
+            ["dirX"] = -1,
+            ["dirY"] = 1,
+            ["padX"] = -1,
+            ["padY"] = 1
+        },
+        ["BOTTOMLEFT"] = {
+            ["point"] = "BOTTOMLEFT",
+            ["dirX"] = 1,
+            ["dirY"] = 1,
+            ["padX"] = 1,
+            ["padY"] = 1
+        }
+    },
+    ["baganatorCorners"] = {
+        ["top_right"] = "TOPRIGHT",
+        ["top_left"] = "TOPLEFT",
+        ["bottom_right"] = "BOTTOMRIGHT",
+        ["bottom_left"] = "BOTTOMLEFT"
+    },
+    ["baganatorID"] = "armoryutils_equipment_sets",
+    ["baganatorRegistered"] = false
+}
+
+function ArmoryUtils:HasEquipmentManager()
+    if C_EquipmentSet == nil then return false end
+    if C_EquipmentSet.GetEquipmentSetIDs == nil or C_EquipmentSet.GetEquipmentSetInfo == nil or C_EquipmentSet.GetItemLocations == nil then return false end
+    if C_EquipmentSet.CanUseEquipmentSets then
+        local ok, canUse = pcall(C_EquipmentSet.CanUseEquipmentSets)
+        if ok then return canUse == true end
+    end
+
+    return true
+end
+
+function EqSets.GetMainBankSlot(invSlot)
+    if type(invSlot) ~= "number" then return nil end
+    if BankButtonIDToInvSlotID then
+        local first = BankButtonIDToInvSlotID(1)
+        if type(first) == "number" and invSlot >= first then return invSlot - first + 1 end
+    end
+
+    if BANK_CONTAINER_INVENTORY_OFFSET and invSlot > BANK_CONTAINER_INVENTORY_OFFSET then return invSlot - BANK_CONTAINER_INVENTORY_OFFSET end
+    return invSlot
+end
+
+function EqSets.UnpackBagSlot(location)
+    if type(location) ~= "number" or location <= 1 then return nil, nil end
+    if EQUIPMENTFLYOUT_FIRST_SPECIAL_LOCATION and location >= EQUIPMENTFLYOUT_FIRST_SPECIAL_LOCATION then return nil, nil end
+    if EquipmentManager_GetLocationData then
+        local ok, data = pcall(EquipmentManager_GetLocationData, location)
+        if not ok or type(data) ~= "table" or data.isVoidStorage then return nil, nil end
+        if data.isBags and data.bag ~= nil and data.slot ~= nil then return data.bag, data.slot end
+        if data.isBank and data.slot ~= nil then
+            if data.bag ~= nil then return data.bag, data.slot end
+            return BANK_CONTAINER or -1, EqSets.GetMainBankSlot(data.slot)
+        end
+
+        if not data.isPlayer and data.bag ~= nil and data.slot ~= nil then return data.bag, data.slot end
+        return nil, nil
+    elseif EquipmentManager_UnpackLocation then
+        local ok, _, r2, r3, r4, r5, r6 = pcall(EquipmentManager_UnpackLocation, location)
+        if not ok then return nil, nil end
+        local bank, bags = r2, r3
+        local voidStorage, slot, bag = false, nil, nil
+        if type(r4) == "boolean" then
+            voidStorage, slot, bag = r4, r5, r6
+        else
+            slot, bag = r4, r5
+        end
+
+        if voidStorage then return nil, nil end
+        if bags and bag ~= nil and slot ~= nil then return bag, slot end
+        if bank and slot ~= nil then
+            if bag ~= nil then return bag, slot end
+            return BANK_CONTAINER or -1, EqSets.GetMainBankSlot(slot)
+        end
+    end
+
+    return nil, nil
+end
+
+function EqSets.Invalidate()
+    EqSets.dirty = true
+end
+
+function EqSets.AddSetToMap(map, setID)
+    local okInfo, _, iconFileID = pcall(C_EquipmentSet.GetEquipmentSetInfo, setID)
+    if not okInfo then return end
+    local icon = iconFileID
+    if icon == nil or ArmoryUtils:IsSecret(icon) or icon == 0 or icon == "" then icon = 134400 end
+    local okLocs, locations = pcall(C_EquipmentSet.GetItemLocations, setID)
+    if not okLocs or type(locations) ~= "table" then return end
+    local seenForSet = {}
+    for _, location in pairs(locations) do
+        local bagID, slotID = EqSets.UnpackBagSlot(location)
+        if bagID ~= nil and slotID ~= nil then
+            local seenKey = bagID * 1000 + slotID
+            if not seenForSet[seenKey] then
+                seenForSet[seenKey] = true
+                local bagMap = map[bagID]
+                if bagMap == nil then
+                    bagMap = {}
+                    map[bagID] = bagMap
+                end
+
+                local list = bagMap[slotID]
+                if list == nil then
+                    list = {}
+                    bagMap[slotID] = list
+                end
+
+                tinsert(list, icon)
+            end
+        end
+    end
+end
+
+function EqSets.EnsureMap()
+    if not EqSets.dirty then return EqSets.map end
+    EqSets.dirty = false
+    local map = {}
+    EqSets.map = map
+    if not ArmoryUtils:HasEquipmentManager() then return map end
+    if not ArmoryUtils:DBGV("SHOWEQUIPMENTSETS", false) then return map end
+    local okIDs, setIDs = pcall(C_EquipmentSet.GetEquipmentSetIDs)
+    if not okIDs or type(setIDs) ~= "table" then return map end
+    for _, setID in ipairs(setIDs) do
+        EqSets.AddSetToMap(map, setID)
+    end
+
+    return map
+end
+
+function EqSets.HideIcons(parent)
+    if parent == nil or parent.auseticons == nil then return end
+    for i = 1, #parent.auseticons do
+        local entry = parent.auseticons[i]
+        entry.bg:Hide()
+        entry.icon:Hide()
+    end
+end
+
+function EqSets.GetBadge(parent, index)
+    parent.auseticons = parent.auseticons or {}
+    local entry = parent.auseticons[index]
+    if entry == nil then
+        local bg = parent:CreateTexture(nil, "OVERLAY", nil, 2)
+        if bg.SetColorTexture then
+            bg:SetColorTexture(0, 0, 0, 0.9)
+        else
+            bg:SetTexture("Interface\\Buttons\\WHITE8X8")
+            bg:SetVertexColor(0, 0, 0, 0.9)
+        end
+
+        bg:SetSize(EqSets.size, EqSets.size)
+        local icon = parent:CreateTexture(nil, "OVERLAY", nil, 3)
+        icon:SetPoint("TOPLEFT", bg, "TOPLEFT", 1, -1)
+        icon:SetPoint("BOTTOMRIGHT", bg, "BOTTOMRIGHT", -1, 1)
+        icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        entry = {
+            ["bg"] = bg,
+            ["icon"] = icon
+        }
+
+        parent.auseticons[index] = entry
+    end
+
+    return entry
+end
+
+function EqSets.RenderIcons(parent, icons, posKey, usePad, containerWidth)
+    local cfg = EqSets.positions[posKey] or EqSets.positions["TOPRIGHT"]
+    local width = containerWidth or (parent.GetWidth and parent:GetWidth()) or 37
+    if not width or width <= 0 then width = 37 end
+    local step = EqSets.size + EqSets.gap
+    local pad = usePad and EqSets.pad or 0
+    local perRow = math.max(1, math.floor((width - pad * 2 + EqSets.gap) / step))
+    local padX = usePad and cfg.padX or 0
+    local padY = usePad and cfg.padY or 0
+    for idx = 1, #icons do
+        local entry = EqSets.GetBadge(parent, idx)
+        local col = (idx - 1) % perRow
+        local row = math.floor((idx - 1) / perRow)
+        local x = padX + cfg.dirX * col * step
+        local y = padY + cfg.dirY * row * step
+        entry.bg:ClearAllPoints()
+        entry.bg:SetPoint(cfg.point, parent, cfg.point, x, y)
+        entry.icon:SetTexture(icons[idx])
+        entry.bg:Show()
+        entry.icon:Show()
+    end
+
+    for idx = #icons + 1, #parent.auseticons do
+        local entry = parent.auseticons[idx]
+        entry.bg:Hide()
+        entry.icon:Hide()
+    end
+
+    local usedCols = math.min(#icons, perRow)
+    local usedRows = math.ceil(#icons / perRow)
+    return usedCols * step - EqSets.gap, usedRows * step - EqSets.gap
+end
+
+function EqSets.Apply(parent, bagID, slotID, slotLink)
+    if parent == nil then return end
+    if bagID == nil or slotID == nil or not ArmoryUtils:HasEquipmentManager() or not ArmoryUtils:DBGV("SHOWEQUIPMENTSETS", false) then
+        EqSets.HideIcons(parent)
+        return
+    end
+
+    if slotLink == nil then slotLink = ArmoryUtils:GetContainerItemLink(bagID, slotID) end
+    if not slotLink or ArmoryUtils:IsSecret(slotLink) then
+        EqSets.HideIcons(parent)
+        return
+    end
+
+    local map = EqSets.EnsureMap()
+    local icons = map[bagID] and map[bagID][slotID]
+    if icons == nil or #icons == 0 then
+        EqSets.HideIcons(parent)
+        return
+    end
+
+    local posKey = ArmoryUtils:DBGV("EQUIPMENTSETPOSITION", "TOPRIGHT")
+    EqSets.RenderIcons(parent, icons, posKey, true)
+end
+
+function EqSets.GetBaganatorIcons(details)
+    if type(details) ~= "table" then return nil end
+    if type(details.setInfo) == "table" and #details.setInfo > 0 then
+        local icons = {}
+        for _, setEntry in ipairs(details.setInfo) do
+            if type(setEntry) == "table" then
+                local icon = setEntry.iconTexture
+                if icon == nil or ArmoryUtils:IsSecret(icon) or icon == 0 or icon == "" then icon = 134400 end
+                tinsert(icons, icon)
+            end
+        end
+
+        if #icons > 0 then return icons end
+    end
+
+    local loc = details.itemLocation
+    if type(loc) == "table" then
+        local bagID, slotID = loc.bagID, loc.slotIndex
+        if (bagID == nil or slotID == nil) and loc.GetBagAndSlot then
+            local ok, b, s = pcall(loc.GetBagAndSlot, loc)
+            if ok then bagID, slotID = b, s end
+        end
+
+        if bagID ~= nil and slotID ~= nil then
+            local map = EqSets.EnsureMap()
+            local icons = map[bagID] and map[bagID][slotID]
+            if icons and #icons > 0 then return icons end
+        end
+    end
+
+    return nil
+end
+
+function EqSets.UpdateBaganatorWidget(cornerFrame, details)
+    if cornerFrame == nil then return false end
+    if not ArmoryUtils:HasEquipmentManager() or not ArmoryUtils:DBGV("SHOWEQUIPMENTSETS", false) then
+        EqSets.HideIcons(cornerFrame)
+        return false
+    end
+
+    local icons = EqSets.GetBaganatorIcons(details)
+    if icons == nil or #icons == 0 then
+        EqSets.HideIcons(cornerFrame)
+        return false
+    end
+
+    local corner = Baganator and Baganator.API and Baganator.API.GetCurrentCornerForWidget and Baganator.API.GetCurrentCornerForWidget(EqSets.baganatorID)
+    local posKey = (corner and EqSets.baganatorCorners[corner]) or ArmoryUtils:DBGV("EQUIPMENTSETPOSITION", "TOPRIGHT")
+    local holder = cornerFrame.GetParent and cornerFrame:GetParent()
+    local holderWidth = holder and holder.GetWidth and holder:GetWidth() or 37
+    local w, h = EqSets.RenderIcons(cornerFrame, icons, posKey, false, holderWidth)
+    cornerFrame:SetSize(w, h)
+    return true
+end
+
+function EqSets.InitBaganatorWidget(itemButton)
+    local cornerFrame = CreateFrame("FRAME", nil, itemButton)
+    cornerFrame:SetSize(EqSets.size, EqSets.size)
+    cornerFrame:EnableMouse(false)
+    cornerFrame.padding = 0.5
+    return cornerFrame
+end
+
+function EqSets.RefreshBaganator()
+    if not EqSets.baganatorRegistered then return end
+    if Baganator and Baganator.API and Baganator.API.RequestItemButtonsRefresh then
+        local reason = Baganator.Constants and Baganator.Constants.RefreshReason and Baganator.Constants.RefreshReason.ItemWidgets
+        if reason then
+            pcall(Baganator.API.RequestItemButtonsRefresh, {reason})
+        else
+            pcall(Baganator.API.RequestItemButtonsRefresh)
+        end
+    end
+end
+
+function EqSets.RegisterBaganator()
+    if EqSets.baganatorRegistered then return true end
+    if not ArmoryUtils:HasEquipmentManager() then return false end
+    if not (Baganator and Baganator.API and Baganator.API.RegisterCornerWidget) then return false end
+    local label = "ArmoryUtils: " .. ArmoryUtils:Trans("LID_EQUIPMENTSETS")
+    local ok = pcall(Baganator.API.RegisterCornerWidget, label, EqSets.baganatorID, EqSets.UpdateBaganatorWidget, EqSets.InitBaganatorWidget, {
+        ["corner"] = "top_right",
+        ["priority"] = 1
+    }, true)
+
+    if ok then EqSets.baganatorRegistered = true end
+    return EqSets.baganatorRegistered
+end
+
+function ArmoryUtils:UpdateEquipmentSets()
+    EqSets.Invalidate()
+    ArmoryUtils:UpdateBagsIlvl()
+    EqSets.RefreshBaganator()
+end
 
 local function GetBankPanels()
     local panels = {}
@@ -716,6 +1061,7 @@ local function GetBankOverlay(button)
         overlay:SetFrameLevel((button:GetFrameLevel() or 0) + 10)
         overlay:EnableMouse(false)
         overlay.autext = overlay:CreateFontString(nil, "OVERLAY")
+        if overlay.autext.SetDrawLayer then overlay.autext:SetDrawLayer("OVERLAY", 7) end
         local fs = (type(AUTAB) == "table" and AUTAB["ILVLFONTSIZE"]) or 11
         overlay.autext:SetFont(STANDARD_TEXT_FONT, fs, "OUTLINE")
         overlay.autext:SetShadowOffset(1, -1)
@@ -805,10 +1151,33 @@ end
 local function HookBankPanel(panel)
     if not panel or bankHooks[panel] then return end
     bankHooks[panel] = true
-    if panel.HookScript then panel:HookScript("OnShow", function(sel) ArmoryUtils:UpdateBankPanel(sel, true) end) end
-    if panel.GenerateItemSlotsForSelectedTab then hooksecurefunc(panel, "GenerateItemSlotsForSelectedTab", function(sel) ArmoryUtils:UpdateBankPanel(sel, true) end) end
-    if panel.RefreshAllItemsForSelectedTab then hooksecurefunc(panel, "RefreshAllItemsForSelectedTab", function(sel) ArmoryUtils:UpdateBankPanel(sel, true) end) end
-    if panel.RefreshBankPanel then hooksecurefunc(panel, "RefreshBankPanel", function(sel) ArmoryUtils:UpdateBankPanel(sel, true) end) end
+    if panel.HookScript then
+        panel:HookScript("OnShow", function(sel)
+            EqSets.Invalidate()
+            ArmoryUtils:UpdateBankPanel(sel, true)
+        end)
+    end
+
+    if panel.GenerateItemSlotsForSelectedTab then
+        hooksecurefunc(panel, "GenerateItemSlotsForSelectedTab", function(sel)
+            EqSets.Invalidate()
+            ArmoryUtils:UpdateBankPanel(sel, true)
+        end)
+    end
+
+    if panel.RefreshAllItemsForSelectedTab then
+        hooksecurefunc(panel, "RefreshAllItemsForSelectedTab", function(sel)
+            EqSets.Invalidate()
+            ArmoryUtils:UpdateBankPanel(sel, true)
+        end)
+    end
+
+    if panel.RefreshBankPanel then
+        hooksecurefunc(panel, "RefreshBankPanel", function(sel)
+            EqSets.Invalidate()
+            ArmoryUtils:UpdateBankPanel(sel, true)
+        end)
+    end
 end
 
 function ArmoryUtils:UpdateBankButton(button, bagID, slotID)
@@ -824,6 +1193,7 @@ function ArmoryUtils:UpdateBankButton(button, bagID, slotID)
     end
 
     ApplyContainerItemIlvl(overlay.autext, overlay.auborder, bagID, slotID, slotLink)
+    EqSets.Apply(overlay, bagID, slotID, slotLink)
 end
 
 function ArmoryUtils:UpdateBankPanel(panel, force)
@@ -849,6 +1219,7 @@ function ArmoryUtils:UpdateBankPanel(panel, force)
 end
 
 function ArmoryUtils:UpdateBankIlvl()
+    EqSets.Invalidate()
     for _, panel in ipairs(GetBankPanels()) do
         ArmoryUtils:UpdateBankPanel(panel, false)
     end
@@ -926,10 +1297,14 @@ function ArmoryUtils:InitBankHooks()
 end
 
 function ArmoryUtils:UpdateBagsIlvl(event)
+    EqSets.Invalidate()
     if ContainerFrameCombinedBags then
         if bagSetups[ContainerFrameCombinedBags] == nil then
             bagSetups[ContainerFrameCombinedBags] = true
-            ContainerFrameCombinedBags:HookScript("OnShow", function(sel) ArmoryUtils:UpdateBag(ContainerFrameCombinedBags) end)
+            ContainerFrameCombinedBags:HookScript("OnShow", function(sel)
+                EqSets.Invalidate()
+                ArmoryUtils:UpdateBag(ContainerFrameCombinedBags)
+            end)
         end
 
         ArmoryUtils:UpdateBag(ContainerFrameCombinedBags)
@@ -940,7 +1315,10 @@ function ArmoryUtils:UpdateBagsIlvl(event)
         if bag then
             if bagSetups[bag] == nil then
                 bagSetups[bag] = true
-                bag:HookScript("OnShow", function(sel) ArmoryUtils:UpdateBag(bag, x - 1) end)
+                bag:HookScript("OnShow", function(sel)
+                    EqSets.Invalidate()
+                    ArmoryUtils:UpdateBag(bag, x - 1)
+                end)
             end
 
             ArmoryUtils:UpdateBag(bag, x - 1)
@@ -954,7 +1332,15 @@ function ArmoryUtils:UpdateBagItem(bagID, size, SLOT, i)
     if SLOT then
         local slotID = i
         ArmoryUtils:AddIlvl(nil, SLOT, slotID)
-        ApplyContainerItemIlvl(SLOT.autext, SLOT.auborder, bagID, slotID)
+        if SLOT.auinfo and SLOT.GetSize then
+            local bw, bh = SLOT:GetSize()
+            if bw and bw > 0 and bh and bh > 0 and (SLOT.auinfo:GetWidth() ~= bw or SLOT.auinfo:GetHeight() ~= bh) then SLOT.auinfo:SetSize(bw, bh) end
+        end
+
+        local slotLink = nil
+        if bagID ~= nil and slotID ~= nil then slotLink = ArmoryUtils:GetContainerItemLink(bagID, slotID) end
+        ApplyContainerItemIlvl(SLOT.autext, SLOT.auborder, bagID, slotID, slotLink)
+        EqSets.Apply(SLOT.auinfo, bagID, slotID, slotLink)
     end
 end
 
@@ -1397,19 +1783,32 @@ function ArmoryUtils:InitItemLevel()
         ArmoryUtils:RegisterEvent(frame, "BAG_UPDATE")
         ArmoryUtils:RegisterEvent(frame, "BAG_UPDATE_DELAYED")
         ArmoryUtils:RegisterEvent(frame, "BANKFRAME_OPENED")
+        ArmoryUtils:RegisterEvent(frame, "BANKFRAME_CLOSED")
         ArmoryUtils:RegisterEvent(frame, "PLAYERBANKSLOTS_CHANGED")
         ArmoryUtils:RegisterEvent(frame, "PLAYERREAGENTBANKSLOTS_CHANGED")
         ArmoryUtils:RegisterEvent(frame, "PLAYER_ACCOUNT_BANK_TAB_SLOTS_CHANGED")
         ArmoryUtils:RegisterEvent(frame, "BANK_TABS_CHANGED")
         ArmoryUtils:RegisterEvent(frame, "GET_ITEM_INFO_RECEIVED")
         ArmoryUtils:RegisterEvent(frame, "UNIT_INVENTORY_CHANGED")
+        ArmoryUtils:RegisterEvent(frame, "PLAYER_EQUIPMENT_CHANGED")
+        ArmoryUtils:RegisterEvent(frame, "EQUIPMENT_SETS_CHANGED")
+        ArmoryUtils:RegisterEvent(frame, "EQUIPMENT_SWAP_FINISHED")
         ArmoryUtils:RegisterEvent(frame, "ITEM_LOCK_CHANGED")
         ArmoryUtils:RegisterEvent(frame, "DISPLAY_SIZE_CHANGED")
         ArmoryUtils:RegisterEvent(frame, "INVENTORY_SEARCH_UPDATE")
         ArmoryUtils:RegisterEvent(frame, "BAG_NEW_ITEMS_UPDATED")
         ArmoryUtils:RegisterEvent(frame, "BAG_SLOT_FLAGS_UPDATED")
+        ArmoryUtils:RegisterEvent(frame, "ADDON_LOADED")
         ArmoryUtils:OnEvent(frame, function(sel, event, ...)
+            if event == "ADDON_LOADED" then
+                local addonName = ...
+                if addonName == "Baganator" then EqSets.RegisterBaganator() end
+                return
+            end
+
             if event == "GET_ITEM_INFO_RECEIVED" and not IsAnyBagOrBankShown() then return end
+            if event ~= "GET_ITEM_INFO_RECEIVED" then EqSets.Invalidate() end
+            if event == "EQUIPMENT_SETS_CHANGED" or event == "EQUIPMENT_SWAP_FINISHED" then EqSets.RefreshBaganator() end
             if event == "BANKFRAME_OPENED" then
                 ArmoryUtils:InitBankHooks()
                 ArmoryUtils:UpdateBankIlvl()
@@ -1424,6 +1823,7 @@ function ArmoryUtils:InitItemLevel()
             end
         end, "UpdateBagsIlvl")
 
+        EqSets.RegisterBaganator()
         ArmoryUtils:InitBankHooks()
         ArmoryUtils:UpdateBagsIlvl()
     end
