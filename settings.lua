@@ -193,6 +193,7 @@ function ArmoryUtils:InitSettings()
     au_settings:AddSearch({
         ["label"] = "LID_SEARCH"
     })
+    au_settings:AddDiscordFooter("https://discord.gg/wg8QrPfuyT")
 
     au_settings:AddCategory({
         ["label"] = "LID_GENERAL",
